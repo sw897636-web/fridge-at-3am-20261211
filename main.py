@@ -53,24 +53,45 @@ def lerp_color(a, b, t):
 def vertical_gradient(size, top, bottom):
     """Smooth top-to-bottom gradient as an RGB image (numpy)."""
     w, h = size
+    # Blend just one column of pixels, cast it to uint8, and only then
+    # stretch it across the width -- the full canvas is never held as a
+    # float array, only as the finished uint8 image.
     t = np.linspace(0.0, 1.0, h, dtype=np.float64)[:, None, None]
     top_a = np.array(top, dtype=np.float64)[None, None, :]
     bot_a = np.array(bottom, dtype=np.float64)[None, None, :]
-    arr = top_a + (bot_a - top_a) * t
-    arr = np.repeat(arr, w, axis=1)
-    return Image.fromarray(arr.astype(np.uint8), "RGB")
+    strip = (top_a + (bot_a - top_a) * t).astype(np.uint8)
+    arr = np.repeat(strip, w, axis=1)
+    return Image.fromarray(arr, "RGB")
 
 
 def radial_glow(base, center, radius, color, peak):
     """Add a soft warm radial glow centred on `center` (numpy blend)."""
     w, h = base.size
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
-    d = np.sqrt((xx - center[0]) ** 2 + (yy - center[1]) ** 2) / radius
-    fall = np.exp(-(d ** 2) * 2.2) * peak
-    arr = np.asarray(base, dtype=np.float64)
-    glow = np.array(color, dtype=np.float64)[None, None, :]
-    out = arr + (glow - arr) * fall[:, :, None]
-    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB")
+    src = np.asarray(base)
+    out = np.empty_like(src)
+    glow = np.array(color, dtype=np.float32)
+    cx, cy = float(center[0]), float(center[1])
+    xs = np.arange(w, dtype=np.float32) - cx
+    xs2 = (xs * xs)[None, :]
+    band = 256
+    for y0 in range(0, h, band):
+        y1 = min(y0 + band, h)
+        # Rows whose nearest pixel sits far outside the glow's reach get
+        # a falloff below ~1e-5 -- less than a hundredth of a brightness
+        # step -- so copy them through untouched and skip the float math.
+        dy = min(abs(y0 - cy), abs(y1 - 1 - cy))
+        if (dy / radius) ** 2 * 2.2 > 12.0:
+            out[y0:y1] = src[y0:y1]
+            continue
+        ys = (np.arange(y0, y1, dtype=np.float32) - cy)[:, None]
+        # Squared distance over radius squared, one band at a time, in
+        # float32 -- no full-canvas float array is ever built.
+        d2 = (xs2 + ys * ys) / (radius * radius)
+        fall = np.exp(-d2 * 2.2) * peak
+        strip = src[y0:y1].astype(np.float32)
+        strip += (glow - strip) * fall[:, :, None]
+        out[y0:y1] = np.clip(strip, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGB")
 
 
 def soft_ellipse(layer, box, fill, blur):

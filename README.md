@@ -33,9 +33,9 @@ close so the empty well reads at thumbnail size — then downscales to
 
 The program is fully deterministic: no randomness, no clock, no network.
 Running it twice produces a byte-identical PNG (verified, sha256
-`bf7f637163a7e263202185177b6511cc801f3e340017286d58a063806de43c9e`).
+`0175923f04f5c2fbe9e52c6aed3ee76cdfdc1c0bd11f0c85abdfbd4a332bc935`).
 
-Output: valid PNG, 1024x1024, 183,244 bytes (cap: 1 MiB / 1024x1024).
+Output: valid PNG, 1024x1024, 183,245 bytes (cap: 1 MiB / 1024x1024).
 
 ## Run it
 
