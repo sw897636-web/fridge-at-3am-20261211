@@ -9,19 +9,22 @@ a fridge's secret 3 a.m. night life.
 
 ## The joke
 
-The escaping ice cube. An ice-cube tray sits on the top shelf under the
-fridge bulb's warm glow — but one cube is missing. A glossy wet streak runs
-from the empty well, off the shelf edge, down to a tiny puddle on the shelf
-below, where a droplet is caught mid-fall. The cube got out. No text, no
-faces — the gap, the shine and the puddle tell the whole story in two
-seconds, even at thumbnail size.
+The escaping ice cube, caught in the act. An ice-cube tray sits on the
+top shelf under the fridge bulb's warm glow — but one well is empty, and
+the eighth cube is right there, half-melted and slumped over the tray's
+front lip, dragging a melt trail down the shelf edge to a puddle on the
+shelf below, where the last of a cube is still dissolving in ripple
+rings. The cube got out, and you can see it going. No text, no faces —
+the gap, the climber, the shine and the puddle tell the whole story in
+two seconds, even at thumbnail size.
 
 ## How it works
 
 `main.py` (Pillow + numpy only, no network, no external image generation)
 draws the fridge interior at 3x supersampling on a 3072x3072 canvas —
 vertical wall gradient, radial bulb glow, a soft light cone, dark shelves
-with low-detail food silhouettes for context — then downscales to
+with low-detail food silhouettes for context, and the tray drawn big and
+close so the empty well reads at thumbnail size — then downscales to
 1024x1024 with LANCZOS and writes exactly one file:
 
 ```
@@ -30,9 +33,9 @@ with low-detail food silhouettes for context — then downscales to
 
 The program is fully deterministic: no randomness, no clock, no network.
 Running it twice produces a byte-identical PNG (verified, sha256
-`f06f1e2cd2a41ac18cf437b8030ec229b41adb1620988a3488a19a5c355e7660`).
+`bf7f637163a7e263202185177b6511cc801f3e340017286d58a063806de43c9e`).
 
-Output: valid PNG, 1024x1024, 219,222 bytes (cap: 1 MiB / 1024x1024).
+Output: valid PNG, 1024x1024, 183,244 bytes (cap: 1 MiB / 1024x1024).
 
 ## Run it
 

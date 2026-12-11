@@ -1,336 +1,334 @@
 #!/usr/bin/env python3
-"""One Image: The Fridge at 3 A.M. — the escaping ice cube.
+"""One Image: The Fridge at 3 A.M. -- revised entry.
 
-A program that draws ONE PNG of a fridge's secret 3 a.m. night life.
-The joke, readable in two seconds at thumbnail size: an ice-cube tray
-with ONE cube missing, a glossy wet streak running off the shelf edge,
-and a tiny puddle at the drop. The cube escaped. No text, no faces.
+Draws a single 1024x1024 PNG of a fridge interior at 3 a.m.: a warm bulb
+glows at the top, a big ice-cube tray sits on the upper shelf, and the
+eighth cube is caught in the act of climbing out -- slumped, half-melted,
+sagging over the tray's front lip -- while its melt trail runs down the
+shelf edge to a puddle on the shelf below, where the last of a cube is
+still dissolving. Dark food silhouettes frame the scene. No text anywhere.
 
-Technique: Pillow + numpy only. Everything is drawn at 3x supersampling
-on a 3072x3072 canvas, then downscaled to 1024x1024 with LANCZOS for
-clean anti-aliasing. The scene is built from layered primitives:
-vertical fridge-wall gradient, a radial bulb glow at top centre, soft
-shadows via blurred masks, and one high-contrast diagonal specular
-streak for the wet trail.
-
-Deterministic: no randomness, no time, no network. Running the program
-twice produces a byte-identical PNG.
+Pillow + numpy only, no network, no randomness, no clock. The program is
+fully deterministic: two runs produce a byte-identical file.
 """
 
+import hashlib
 import math
 import os
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-# ---------------------------------------------------------------- constants
-SS = 3                      # supersampling factor
-W = H = 1024                # final size (px)
-CW, CH = W * SS, H * SS     # canvas size (px)
-OUT = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-OUT_PATH = os.path.join(OUT, "entry.png")
+S = 3                      # supersampling factor
+W = H = 1024 * S           # working canvas
+OUT = 1024
 
-# Palette (RGB) — a cold, dark fridge interior lit by one warm bulb.
-WALL_TOP = (58, 74, 92)
-WALL_MID = (30, 40, 56)
-WALL_BOT = (10, 14, 22)
-SHELF_EDGE = (96, 112, 132)
-SHELF_TOP = (44, 56, 72)
-SHELF_FACE = (18, 25, 36)
+# ---- palette ------------------------------------------------------------
+INK_TOP = (16, 22, 34)        # cold dark wall, top
+INK_BOTTOM = (7, 10, 18)      # cold dark wall, bottom
+BULB_WARM = (255, 214, 140)   # bulb light
 BULB_CORE = (255, 244, 214)
-BULB_GLOW = (255, 214, 130)
-TRAY_BODY = (196, 208, 224)
-TRAY_DARK = (120, 134, 154)
-CUBE_FACE = (214, 233, 248)
-CUBE_EDGE = (150, 178, 205)
-CUBE_SHADOW = (90, 112, 138)
-STREAK = (226, 242, 255)
-PUDDLE = (170, 205, 235)
-PUDDLE_RIM = (235, 246, 255)
-DROP = (205, 230, 250)
-FOOD_A = (58, 74, 60)       # muted green jar silhouette
-FOOD_B = (104, 78, 60)      # muted brown carton silhouette
-FOOD_C = (74, 66, 92)       # muted purple bottle silhouette
-FOOD_D = (84, 62, 58)       # muted red jar silhouette
+SHELF = (38, 48, 62)          # shelf face
+SHELF_EDGE = (74, 88, 104)
+TRAY_BODY = (148, 168, 188)   # pale tray plastic
+TRAY_SHADOW = (96, 112, 130)
+WELL_DARK = (24, 34, 48)      # empty well interior
+CUBE = (206, 228, 240)        # solid ice cube
+CUBE_BRIGHT = (238, 248, 252)
+CUBE_SHADOW = (150, 178, 198)
+STREAK = (168, 198, 216)      # melt trail
+STREAK_HI = (226, 242, 250)
+PUDDLE = (120, 152, 176)
+FOOD = (34, 43, 60)           # silhouettes, just lighter than the walls
 
 
-def lerp(a, b, t):
-    return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+def clamp(v, lo=0, hi=255):
+    return max(lo, min(hi, int(round(v))))
 
 
-def vertical_gradient(size, stops):
-    """size (w, h); stops: list of (position 0..1, colour). Returns RGB image."""
+def lerp_color(a, b, t):
+    return tuple(clamp(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def vertical_gradient(size, top, bottom):
+    """Smooth top-to-bottom gradient as an RGB image (numpy)."""
     w, h = size
-    arr = np.zeros((h, w, 3), dtype=np.uint8)
-    ys = np.linspace(0.0, 1.0, h)
-    for i in range(len(stops) - 1):
-        p0, c0 = stops[i]
-        p1, c1 = stops[i + 1]
-        m = (ys >= p0) & (ys <= p1)
-        t = np.clip((ys[m] - p0) / max(p1 - p0, 1e-9), 0.0, 1.0)
-        for ch in range(3):
-            arr[m, :, ch] = (c0[ch] + (c1[ch] - c0[ch]) * t)[:, None]
-    arr[ys < stops[0][0]] = stops[0][1]
-    arr[ys > stops[-1][0]] = stops[-1][1]
-    return Image.fromarray(arr, "RGB")
+    t = np.linspace(0.0, 1.0, h, dtype=np.float64)[:, None, None]
+    top_a = np.array(top, dtype=np.float64)[None, None, :]
+    bot_a = np.array(bottom, dtype=np.float64)[None, None, :]
+    arr = top_a + (bot_a - top_a) * t
+    arr = np.repeat(arr, w, axis=1)
+    return Image.fromarray(arr.astype(np.uint8), "RGB")
 
 
-def radial_glow(size, centre, radius, colour, peak=1.0):
-    """Soft radial falloff mask, returned as an L-mode image."""
-    w, h = size
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    d = np.sqrt((xx - centre[0]) ** 2 + (yy - centre[1]) ** 2) / radius
-    g = np.clip(1.0 - d, 0.0, 1.0) ** 2.2 * peak
-    return Image.fromarray((g * 255).astype(np.uint8), "L")
+def radial_glow(base, center, radius, color, peak):
+    """Add a soft warm radial glow centred on `center` (numpy blend)."""
+    w, h = base.size
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+    d = np.sqrt((xx - center[0]) ** 2 + (yy - center[1]) ** 2) / radius
+    fall = np.exp(-(d ** 2) * 2.2) * peak
+    arr = np.asarray(base, dtype=np.float64)
+    glow = np.array(color, dtype=np.float64)[None, None, :]
+    out = arr + (glow - arr) * fall[:, :, None]
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB")
 
 
-def soft_shadow(canvas, box, blur, colour, alpha):
-    """Draw a blurred dark ellipse shadow inside `box` onto canvas."""
-    layer = Image.new("L", canvas.size, 0)
-    d = ImageDraw.Draw(layer)
-    d.ellipse(box, fill=alpha)
-    layer = layer.filter(ImageFilter.GaussianBlur(blur))
-    black = Image.new("RGB", canvas.size, colour)
-    canvas.paste(black, (0, 0), layer)
+def soft_ellipse(layer, box, fill, blur):
+    """Draw a filled ellipse on an RGBA layer, then blur it soft."""
+    tmp = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+    ImageDraw.Draw(tmp).ellipse(box, fill=fill)
+    tmp = tmp.filter(ImageFilter.GaussianBlur(blur))
+    layer.alpha_composite(tmp)
 
 
-def rounded_box(draw, box, radius, **kw):
+def rounded(draw, box, radius, **kw):
     draw.rounded_rectangle(box, radius=radius, **kw)
 
 
-# ------------------------------------------------------------------- scene
-def build():
-    img = vertical_gradient(
-        (CW, CH),
-        [(0.0, WALL_TOP), (0.45, WALL_MID), (1.0, WALL_BOT)],
-    )
-    draw = ImageDraw.Draw(img, "RGBA")
+def draw_cube_face(draw, box, bright=True):
+    """A solid ice cube: pale body, bright top edge, cool bottom shade."""
+    x0, y0, x1, y1 = box
+    rounded(draw, box, radius=34, fill=CUBE, outline=CUBE_SHADOW, width=6)
+    # bright top facet
+    rounded(draw, [x0 + 14, y0 + 12, x1 - 14, y0 + 52], radius=18,
+            fill=CUBE_BRIGHT)
+    # cool shade along the bottom
+    rounded(draw, [x0 + 14, y1 - 46, x1 - 14, y1 - 12], radius=16,
+            fill=CUBE_SHADOW)
+    # small sparkle
+    draw.ellipse([x0 + 52, y0 + 64, x0 + 92, y0 + 104], fill=CUBE_BRIGHT)
 
-    cx = CW // 2
 
-    # --- bulb glow: warm radial halo from the top centre, then the bulb.
-    glow = radial_glow((CW, CH), (cx, int(CH * 0.02)), int(CW * 0.62),
-                       BULB_GLOW, peak=0.85)
-    warm = Image.new("RGB", (CW, CH), BULB_GLOW)
-    img.paste(warm, (0, 0), glow)
-    core = radial_glow((CW, CH), (cx, int(CH * 0.02)), int(CW * 0.16),
-                       BULB_CORE, peak=1.0)
-    white = Image.new("RGB", (CW, CH), BULB_CORE)
-    img.paste(white, (0, 0), core)
-    draw = ImageDraw.Draw(img, "RGBA")
+def escaping_cube_layer():
+    """The runaway cube on its own layer: tilted, sagging, half-melted.
 
-    # Bulb fixture: small socket + bright bulb ellipse.
-    sock_w, sock_h = int(CW * 0.10), int(CH * 0.028)
-    draw.rectangle([cx - sock_w // 2, 0, cx + sock_w // 2, sock_h],
-                   fill=(24, 28, 36))
-    bulb_r = int(CW * 0.052)
-    draw.ellipse([cx - bulb_r, int(CH * 0.012), cx + bulb_r,
-                  int(CH * 0.012) + 2 * bulb_r], fill=BULB_CORE)
-    draw.ellipse([cx - bulb_r, int(CH * 0.012), cx + bulb_r,
-                  int(CH * 0.012) + 2 * bulb_r],
-                 outline=(255, 255, 255), width=SS * 2)
+    Drawn upright here and rotated by the caller so the tilt reads as a
+    cube tipping itself over the tray lip, dragging a melt tail behind it.
+    """
+    size = 900
+    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    # main body: a soft rounded block, squashed at the bottom like slush
+    body = [210, 180, 690, 620]
+    rounded(d, body, radius=90, fill=CUBE, outline=CUBE_SHADOW, width=8)
+    # bright top facet catching the bulb
+    rounded(d, [240, 200, 660, 268], radius=30, fill=CUBE_BRIGHT)
+    # sagging melt bulge on the downhill side
+    d.ellipse([560, 560, 740, 700], fill=CUBE)
+    d.ellipse([600, 600, 720, 720], fill=CUBE_BRIGHT)
+    # melt tail: three drips hanging off the bottom edge
+    for cx, top, length, wd in ((300, 610, 120, 54), (430, 615, 170, 62),
+                                (560, 610, 100, 48)):
+        d.rounded_rectangle([cx - wd // 2, top, cx + wd // 2, top + length],
+                            radius=wd // 2, fill=CUBE)
+        d.ellipse([cx - wd // 2, top + length - wd // 2,
+                   cx + wd // 2, top + length + wd // 2], fill=CUBE)
+    # cool shade at the base
+    rounded(d, [240, 560, 660, 606], radius=20, fill=CUBE_SHADOW)
+    # one small bright sparkle so it pops at thumbnail size
+    d.ellipse([280, 240, 330, 290], fill=(255, 255, 255))
+    return layer
 
-    # Light cone: a soft wedge of light falling from the bulb.
-    cone = Image.new("L", (CW, CH), 0)
-    cd = ImageDraw.Draw(cone)
-    cd.polygon([(cx - int(CW * 0.06), int(CH * 0.05)),
-                (cx + int(CW * 0.06), int(CH * 0.05)),
-                (cx + int(CW * 0.34), CH),
-                (cx - int(CW * 0.34), CH)], fill=52)
-    cone = cone.filter(ImageFilter.GaussianBlur(int(CW * 0.03)))
-    img.paste(Image.new("RGB", (CW, CH), (255, 226, 160)), (0, 0), cone)
-    draw = ImageDraw.Draw(img, "RGBA")
 
-    # --- shelves: two horizontal shelves, top one is the stage.
-    def shelf(y, thickness):
-        soft_shadow(img, [int(CW * 0.06), y - int(CH * 0.012),
-                          int(CW * 0.94), y + thickness], int(CW * 0.012),
-                    (0, 0, 0), 110)
-        draw.rectangle([int(CW * 0.06), y, int(CW * 0.94), y + thickness],
-                       fill=SHELF_TOP)
-        draw.rectangle([int(CW * 0.06), y + thickness,
-                        int(CW * 0.94), y + thickness + int(CH * 0.016)],
-                       fill=SHELF_FACE)
-        draw.line([int(CW * 0.06), y, int(CW * 0.94), y],
-                  fill=SHELF_EDGE, width=SS * 3)
-
-    shelf_top_y = int(CH * 0.52)
-    shelf(shelf_top_y, int(CH * 0.018))
-    shelf_bot_y = int(CH * 0.80)
-    shelf(shelf_bot_y, int(CH * 0.018))
-
-    # --- low-detail food silhouettes for context (dark, out of focus).
-    def food(x, y, w, h, colour, kind):
-        soft_shadow(img, [x, y + h - int(CH * 0.01), x + w, y + h],
-                    int(CW * 0.01), (0, 0, 0), 120)
-        if kind == "jar":
-            draw.rounded_rectangle([x, y, x + w, y + h], radius=int(w * 0.18),
-                                   fill=colour)
-            draw.rectangle([x + int(w * 0.22), y - int(h * 0.06),
-                            x + int(w * 0.78), y + int(h * 0.02)],
-                           fill=lerp(colour, (220, 220, 220), 0.25))
-        elif kind == "carton":
-            draw.polygon([(x, y + h), (x, y + int(h * 0.18)),
-                          (x + int(w * 0.5), y),
-                          (x + w, y + int(h * 0.18)), (x + w, y + h)],
-                         fill=colour)
-        elif kind == "bottle":
-            draw.rounded_rectangle([x, y + int(h * 0.22), x + w, y + h],
-                                   radius=int(w * 0.16), fill=colour)
-            draw.rectangle([x + int(w * 0.32), y,
-                            x + int(w * 0.68), y + int(h * 0.26)],
-                           fill=colour)
-
-    # Top shelf: jar (left), carton (right) — keep the centre clear.
-    food(int(CW * 0.10), int(CH * 0.335), int(CW * 0.13), int(CH * 0.185),
-         FOOD_A, "jar")
-    food(int(CW * 0.78), int(CH * 0.325), int(CW * 0.12), int(CH * 0.195),
-         FOOD_B, "carton")
-    # Bottom shelf: bottle + jar, small and dark.
-    food(int(CW * 0.12), int(CH * 0.63), int(CW * 0.10), int(CH * 0.17),
-         FOOD_C, "bottle")
-    food(int(CW * 0.76), int(CH * 0.645), int(CW * 0.12), int(CH * 0.155),
-         FOOD_D, "jar")
-
-    # --- the ice-cube tray: the star of the scene, centre of top shelf.
-    tray_x0, tray_y0 = int(CW * 0.30), int(CH * 0.415)
-    tray_x1, tray_y1 = int(CW * 0.70), int(CH * 0.52)
-    soft_shadow(img, [tray_x0 + int(CW * 0.01), tray_y1 - int(CH * 0.008),
-                      tray_x1 + int(CW * 0.01), tray_y1 + int(CH * 0.01)],
-                int(CW * 0.012), (0, 0, 0), 140)
-    draw.rounded_rectangle([tray_x0, tray_y0, tray_x1, tray_y1],
-                           radius=int(CW * 0.018), fill=TRAY_BODY,
-                           outline=TRAY_DARK, width=SS * 2)
-
-    # 2 rows x 4 columns of cube wells; the LAST well (bottom-right) is
-    # EMPTY — the escaped cube. That single gap is the whole joke.
-    cols, rows = 4, 2
-    pad_x = int(CW * 0.018)
-    pad_y = int(CH * 0.014)
-    cell_w = (tray_x1 - tray_x0 - 2 * pad_x) // cols
-    cell_h = (tray_y1 - tray_y0 - 2 * pad_y) // rows
-    gap = int(CW * 0.006)
-
-    def draw_cube(x0, y0, x1, y1, bright):
-        face = CUBE_FACE if bright else lerp(CUBE_FACE, CUBE_SHADOW, 0.35)
-        draw.rounded_rectangle([x0, y0, x1, y1], radius=int(CW * 0.008),
-                               fill=face, outline=CUBE_EDGE, width=SS * 2)
-        # top face highlight: a smaller, brighter parallelogram.
-        draw.polygon([(x0 + int((x1 - x0) * 0.18), y0 + int((y1 - y0) * 0.14)),
-                      (x1 - int((x1 - x0) * 0.14), y0 + int((y1 - y0) * 0.14)),
-                      (x1 - int((x1 - x0) * 0.30), y0 + int((y1 - y0) * 0.42)),
-                      (x0 + int((x1 - x0) * 0.34), y0 + int((y1 - y0) * 0.42))],
-                     fill=(255, 255, 255))
-        # right face shade for a hint of 3-D.
-        draw.polygon([(x1 - int((x1 - x0) * 0.30), y0 + int((y1 - y0) * 0.42)),
-                      (x1 - int((x1 - x0) * 0.14), y0 + int((y1 - y0) * 0.14)),
-                      (x1 - int((x1 - x0) * 0.14), y1 - int((y1 - y0) * 0.14)),
-                      (x1 - int((x1 - x0) * 0.30), y1 - int((y1 - y0) * 0.14))],
-                     fill=CUBE_SHADOW)
-
-    empty_cell = (rows - 1, cols - 1)  # bottom-right well is empty
-    for r in range(rows):
-        for c in range(cols):
-            x0 = tray_x0 + pad_x + c * cell_w + gap
-            y0 = tray_y0 + pad_y + r * cell_h + gap
-            x1 = tray_x0 + pad_x + (c + 1) * cell_w - gap
-            y1 = tray_y0 + pad_y + (r + 1) * cell_h - gap
-            if (r, c) == empty_cell:
-                # Dark hollow well: deep shadow + a faint water sheen.
-                draw.rounded_rectangle([x0, y0, x1, y1],
-                                       radius=int(CW * 0.008),
-                                       fill=(38, 52, 70),
-                                       outline=(70, 88, 110), width=SS * 2)
-                draw.ellipse([x0 + int((x1 - x0) * 0.25),
-                              y1 - int((y1 - y0) * 0.28),
-                              x1 - int((x1 - x0) * 0.25),
-                              y1 - int((y1 - y0) * 0.08)],
-                             fill=(96, 130, 160))
-            else:
-                draw_cube(x0, y0, x1, y1, bright=(r == 0))
-
-    # --- the escape route: glossy wet streak from the empty well,
-    # over the shelf edge, down the shelf face, to a puddle below.
-    streak = Image.new("L", (CW, CH), 0)
-    sd = ImageDraw.Draw(streak)
-    ex = tray_x0 + pad_x + (cols - 1) * cell_w + cell_w // 2
-    ey = tray_y1
-    # Wavy path: tray lip -> shelf edge -> down the face -> floor of shelf.
-    pts = []
-    n = 60
-    for i in range(n + 1):
-        t = i / n
-        px = ex + int(math.sin(t * math.pi * 1.6) * CW * 0.012) \
-            + int(t * CW * 0.012)
-        py = int(ey + t * (shelf_bot_y - ey))
-        pts.append((px, py))
-    w0 = int(CW * 0.016)
-    for i in range(len(pts) - 1):
-        wdt = max(SS * 3, int(w0 * (1.0 - 0.45 * i / len(pts))))
-        sd.line([pts[i], pts[i + 1]], fill=235, width=wdt)
-    streak = streak.filter(ImageFilter.GaussianBlur(int(CW * 0.006)))
-    img.paste(Image.new("RGB", (CW, CH), STREAK), (0, 0), streak)
-    draw = ImageDraw.Draw(img, "RGBA")
-
-    # Bright specular core inside the streak (the shine that reads at 200px).
-    core = Image.new("L", (CW, CH), 0)
-    cd = ImageDraw.Draw(core)
-    for i in range(len(pts) - 1):
-        cd.line([pts[i], pts[i + 1]], fill=255,
-                width=max(SS * 2, int(CW * 0.005)))
-    core = core.filter(ImageFilter.GaussianBlur(int(CW * 0.003)))
-    img.paste(Image.new("RGB", (CW, CH), (255, 255, 255)), (0, 0), core)
-    draw = ImageDraw.Draw(img, "RGBA")
-
-    # A falling droplet, caught mid-air halfway down the streak.
-    drop_y = int(ey + (shelf_bot_y - ey) * 0.52)
-    drop_x = ex + int(CW * 0.018)
-    dr = int(CW * 0.011)
-    draw.ellipse([drop_x - dr, drop_y - int(dr * 1.35),
-                  drop_x + dr, drop_y + int(dr * 1.35)], fill=DROP,
-                 outline=(255, 255, 255), width=SS)
-    draw.ellipse([drop_x - int(dr * 0.45), drop_y - int(dr * 0.9),
-                  drop_x + int(dr * 0.1), drop_y - int(dr * 0.25)],
-                 fill=(255, 255, 255))
-
-    # --- the puddle on the lower shelf, right where the streak lands.
-    puddle_cx = ex + int(CW * 0.02)
-    puddle_cy = shelf_bot_y + int(CH * 0.004)
-    prx, pry = int(CW * 0.075), int(CH * 0.011)
-    soft_shadow(img, [puddle_cx - prx, puddle_cy - pry,
-                      puddle_cx + prx, puddle_cy + pry],
-                int(CW * 0.008), (0, 0, 0), 90)
-    draw.ellipse([puddle_cx - prx, puddle_cy - pry,
-                  puddle_cx + prx, puddle_cy + pry], fill=PUDDLE)
-    draw.ellipse([puddle_cx - prx, puddle_cy - pry,
-                  puddle_cx + prx, puddle_cy + pry],
-                 outline=PUDDLE_RIM, width=SS * 2)
-    # Bright highlight arc on the puddle so it reads as water, not a blob.
-    draw.arc([puddle_cx - int(prx * 0.72), puddle_cy - int(pry * 0.62),
-              puddle_cx + int(prx * 0.72), puddle_cy + int(pry * 0.62)],
-             start=200, end=340, fill=(255, 255, 255), width=SS * 3)
-    # A tiny ripple ring around the impact point.
-    draw.ellipse([puddle_cx - int(prx * 0.34), puddle_cy - int(pry * 0.34),
-                  puddle_cx + int(prx * 0.34), puddle_cy + int(pry * 0.34)],
-                 outline=(255, 255, 255), width=SS * 2)
-
-    # --- vignette: darken the corners so the lit centre holds the eye.
-    # Mask is 0 inside 55% of the radius and ramps to full black at the
-    # edge, so the lit centre (bulb, tray, streak) is never dimmed.
-    yy, xx = np.mgrid[0:CH, 0:CW].astype(np.float32)
-    d = np.sqrt((xx - cx) ** 2 + (yy - int(CH * 0.45)) ** 2) / (CW * 0.72)
-    vig_arr = (np.clip((d - 0.55) / 0.45, 0.0, 1.0) ** 1.6 * 200).astype(np.uint8)
-    vig = Image.fromarray(vig_arr, "L").filter(ImageFilter.GaussianBlur(int(CW * 0.02)))
-    img.paste(Image.new("RGB", (CW, CH), (0, 0, 0)), (0, 0), vig)
-
-    return img.resize((W, H), Image.LANCZOS)
+def food_silhouette(draw, kind, x, y, w, h):
+    """A dark food shape with a faint warm rim on the bulb-facing side."""
+    rim = (120, 104, 74)
+    if kind == "carton":
+        # milk carton: body + folded top
+        draw.polygon([(x, y + h), (x + w, y + h), (x + w, y + h * 0.28),
+                      (x + w * 0.72, y), (x + w * 0.28, y)],
+                     fill=FOOD)
+        draw.line([(x + w, y + h * 0.28), (x + w, y + h)], fill=rim, width=5)
+    elif kind == "bottle":
+        draw.rounded_rectangle([x, y + h * 0.22, x + w, y + h], radius=26,
+                               fill=FOOD)
+        draw.rectangle([x + w * 0.34, y, x + w * 0.66, y + h * 0.26],
+                       fill=FOOD)
+        draw.rounded_rectangle([x + w * 0.30, y - 6, x + w * 0.70, y + 22],
+                               radius=10, fill=FOOD)
+        draw.line([(x + w, y + h * 0.22), (x + w, y + h)], fill=rim, width=5)
+    elif kind == "jar":
+        draw.rounded_rectangle([x, y + h * 0.16, x + w, y + h], radius=34,
+                               fill=FOOD)
+        draw.rectangle([x + w * 0.22, y, x + w * 0.78, y + h * 0.20],
+                       fill=FOOD)
+        draw.line([(x, y + h * 0.16), (x, y + h)], fill=rim, width=5)
+    elif kind == "bowl":
+        # bowl seen from the side: rounded body + pale rim ellipse
+        draw.rounded_rectangle([x, y + h * 0.30, x + w, y + h], radius=40,
+                               fill=FOOD)
+        draw.ellipse([x, y, x + w, y + h * 0.62], fill=FOOD,
+                     outline=(120, 104, 74), width=5)
+        draw.line([(x, y + h * 0.30), (x + w, y + h * 0.30)],
+                  fill=(120, 104, 74), width=5)
 
 
 def main():
-    img = build()
-    os.makedirs(OUT, exist_ok=True)
-    img.save(OUT_PATH, format="PNG", optimize=True)
-    print(f"wrote {OUT_PATH} {img.size} mode={img.mode}")
+    img = vertical_gradient((W, H), INK_TOP, INK_BOTTOM)
+    img = radial_glow(img, (W // 2, 190), 1150, BULB_WARM, 0.55)
+
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+
+    # ---- bulb and its cone of light -------------------------------------
+    bulb_c = (W // 2, 210)
+    soft_ellipse(overlay, [bulb_c[0] - 420, bulb_c[1] - 380,
+                           bulb_c[0] + 420, bulb_c[1] + 420],
+                 BULB_WARM + (70,), 90)
+    d.polygon([(bulb_c[0] - 130, bulb_c[1] + 40),
+               (bulb_c[0] + 130, bulb_c[1] + 40),
+               (bulb_c[0] + 980, 1560),
+               (bulb_c[0] - 980, 1560)],
+              fill=BULB_WARM + (26,))
+    d.polygon([(bulb_c[0] - 60, bulb_c[1] + 40),
+               (bulb_c[0] + 60, bulb_c[1] + 40),
+               (bulb_c[0] + 430, 1560),
+               (bulb_c[0] - 430, 1560)],
+              fill=BULB_WARM + (34,))
+    # bulb fitting + bulb itself
+    d.rectangle([bulb_c[0] - 90, 96, bulb_c[0] + 90, 190], fill=(52, 58, 70))
+    d.ellipse([bulb_c[0] - 105, bulb_c[1] - 105,
+               bulb_c[0] + 105, bulb_c[1] + 105], fill=BULB_CORE + (255,))
+    d.ellipse([bulb_c[0] - 62, bulb_c[1] - 62,
+               bulb_c[0] + 62, bulb_c[1] + 62], fill=(255, 255, 255, 255))
+
+    # ---- shelves ---------------------------------------------------------
+    # upper shelf surface the tray rests on
+    d.rectangle([0, 1560, W, 1640], fill=SHELF + (255,))
+    d.rectangle([0, 1560, W, 1572], fill=SHELF_EDGE + (255,))
+    # lower shelf surface under the puddle
+    d.rectangle([0, 2380, W, 2460], fill=SHELF + (255,))
+    d.rectangle([0, 2380, W, 2392], fill=SHELF_EDGE + (255,))
+    # faint wall seams
+    d.line([(0, 700), (W, 700)], fill=(255, 255, 255, 14), width=3)
+    d.line([(0, 2050), (W, 2050)], fill=(255, 255, 255, 12), width=3)
+
+    # ---- food silhouettes (dark, framing the tray) ----------------------
+    food_silhouette(d, "carton", 150, 980, 300, 580)
+    food_silhouette(d, "jar", 2640, 1060, 280, 500)
+    food_silhouette(d, "bottle", 2580, 1780, 260, 600)
+    food_silhouette(d, "bowl", 240, 1980, 420, 400)
+    food_silhouette(d, "jar", 560, 2080, 240, 300)
+
+    # ---- the tray: big, close, eight wells ------------------------------
+    tray = [420, 1020, 2650, 1560]
+    rounded(d, tray, radius=60, fill=TRAY_BODY + (255,),
+            outline=TRAY_SHADOW + (255,), width=8)
+    # tray front face, slightly darker, gives the lip the cube climbs
+    rounded(d, [420, 1420, 2650, 1560], radius=46,
+            fill=TRAY_SHADOW + (255,))
+    d.rectangle([420, 1420, 2650, 1452], fill=(170, 188, 206, 255))
+
+    well_w, well_h = 470, 150
+    gap_x, gap_y = 62, 42
+    x0, y0 = 480, 1080
+    empty_well = (3, 1)   # column 3, row 1: bottom-right well, the runaway's
+    for row in range(2):
+        for col in range(4):
+            wx = x0 + col * (well_w + gap_x)
+            wy = y0 + row * (well_h + gap_y)
+            box = [wx, wy, wx + well_w, wy + well_h]
+            if (col, row) == empty_well:
+                # the empty well: dark hole, bright rim so it reads at 200px
+                rounded(d, box, radius=40, fill=WELL_DARK + (255,),
+                        outline=(210, 226, 238, 255), width=10)
+                rounded(d, [wx + 26, wy + 26, wx + well_w - 26,
+                            wy + well_h - 26], radius=26,
+                        fill=(12, 18, 30, 255))
+                # faint melt sheen inside the empty well
+                d.ellipse([wx + 150, wy + 84, wx + 320, wy + 128],
+                          fill=STREAK_HI + (110,))
+            else:
+                rounded(d, box, radius=40, fill=(110, 128, 146, 255),
+                        outline=TRAY_SHADOW + (255,), width=6)
+                inset = [wx + 34, wy + 16, wx + well_w - 34, wy + well_h - 16]
+                draw_cube_face(d, inset)
+
+    # ---- the runaway cube, mid-escape over the front lip ----------------
+    # scaled down so the dark empty well stays visible beside it, and hung
+    # lower so it straddles the lip instead of sitting on the tray
+    cube = escaping_cube_layer().resize((702, 702), Image.LANCZOS)
+    cube = cube.rotate(-24, resample=Image.BICUBIC, expand=False)
+    # sit it straddling the lip above the empty well, leaning outwards
+    overlay.alpha_composite(cube, (2030, 1280))
+    # soft melt shadow on the tray face beneath the climber, skewed downhill
+    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    sd.polygon([(2220, 1500), (2620, 1500), (2700, 1640), (2300, 1640)],
+               fill=(20, 30, 44, 90))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(18))
+    overlay.alpha_composite(shadow)
+
+    # ---- the melt trail: a directional path, not a spill ----------------
+    # wavy centre line from the empty well, over the lip, down the shelf
+    pts = []
+    for i in range(41):
+        t = i / 40.0
+        y = 1560 + t * (2380 - 1560)
+        # gentle S-curve drifting right as it descends: travel, not drip
+        x = 2400 + 60 * math.sin(t * 2.6) + 130 * t
+        pts.append((x, y))
+    # broad wet band
+    d.line(pts, fill=STREAK + (200,), width=96, joint="curve")
+    # skewed highlight offset to the downhill (right) side: the direction
+    hi_pts = [(x + 34 + 26 * tt, y) for (x, y), tt in
+              zip(pts, [i / 40.0 for i in range(41)])]
+    d.line(hi_pts, fill=STREAK_HI + (235,), width=26, joint="curve")
+    # bead droplets strung along the trail, growing as they travel
+    for i, (x, y) in enumerate(pts[::6]):
+        r = 16 + i * 5
+        d.ellipse([x - r, y - r, x + r, y + r], fill=STREAK_HI + (220,))
+        d.ellipse([x - r * 0.45, y - r * 0.45, x + r * 0.2, y + r * 0.2],
+                  fill=(255, 255, 255, 235))
+
+    img = Image.alpha_composite(img.convert("RGBA"), overlay)
+
+    # ---- the puddle: ripple rings + a dissolving lump --------------------
+    pud = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(pud)
+    cx, cy = 2560, 2520
+    # outer sheen
+    pd.ellipse([cx - 430, cy - 120, cx + 430, cy + 120],
+               fill=PUDDLE + (150,))
+    # main body
+    pd.ellipse([cx - 360, cy - 96, cx + 360, cy + 96],
+               fill=(168, 198, 220, 215))
+    # ripple rings: the last of the cube still dissolving
+    for k, (rx, ry, a) in enumerate(((300, 78, 200), (220, 56, 170),
+                                     (140, 36, 140))):
+        pd.ellipse([cx - rx, cy - ry, cx + rx, cy + ry],
+                   outline=(235, 246, 252, a), width=10)
+    # faint cube-shaped lump dissolving mid-puddle
+    pd.rounded_rectangle([cx - 95, cy - 58, cx + 95, cy + 30], radius=34,
+                         fill=(206, 228, 240, 190),
+                         outline=(238, 248, 252, 220), width=6)
+    pd.rounded_rectangle([cx - 70, cy - 52, cx + 70, cy - 18], radius=16,
+                         fill=(238, 248, 252, 210))
+    # bright specular where the bulb catches the water
+    pd.ellipse([cx - 260, cy - 66, cx - 120, cy - 26],
+               fill=(255, 255, 255, 200))
+    pud = pud.filter(ImageFilter.GaussianBlur(2))
+    img.alpha_composite(pud)
+
+    # ---- vignette: darken the corners, keep the bulb axis bright --------
+    vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    vd = ImageDraw.Draw(vig)
+    vd.rectangle([0, 0, W, H], outline=(0, 0, 0, 110), width=260)
+    vig = vig.filter(ImageFilter.GaussianBlur(220))
+    img.alpha_composite(vig)
+
+    # ---- downscale and write exactly one PNG -----------------------------
+    final = img.convert("RGB").resize((OUT, OUT), Image.LANCZOS)
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, "entry.png")
+    final.save(out_path, format="PNG", optimize=True)
+    size = os.path.getsize(out_path)
+    digest = hashlib.sha256(open(out_path, "rb").read()).hexdigest()
+    print(f"wrote {out_path}  {final.size[0]}x{final.size[1]}  "
+          f"{size} bytes  sha256={digest}")
+    assert size <= 1_048_576, "PNG exceeds the 1 MiB cap"
+    assert final.size == (OUT, OUT), "PNG is not 1024x1024"
 
 
 if __name__ == "__main__":

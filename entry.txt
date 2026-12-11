@@ -4,9 +4,11 @@ The program (main.py) draws one PNG of a fridge's secret 3 a.m. night
 life and writes it to /output/entry.png (MAKEFUN_OUTPUT_DIR or /output).
 
 The image: a fridge interior at 3 a.m. under the warm glow of the bulb.
-An ice-cube tray on the top shelf has one cube missing; a glossy wet
-streak runs from the empty well, off the shelf edge, down to a tiny
-puddle on the shelf below, with a droplet caught mid-fall. The cube
-escaped. No text in the image.
+An ice-cube tray on the top shelf has one well empty; the eighth cube is
+caught mid-escape, half-melted and slumped over the tray's front lip,
+with a glossy melt trail running from the empty well, off the shelf
+edge, down to a puddle on the shelf below, where the last of a cube is
+still dissolving in ripple rings. The cube escaped — and you can see it
+going. No text in the image.
 
 This file is a static description only. The program never writes it.
