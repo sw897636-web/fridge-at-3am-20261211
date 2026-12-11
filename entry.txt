@@ -1,7 +1,8 @@
 One Image: The Fridge at 3 A.M. — static copy of the entry.
 
-The program (main.py) draws one PNG of a fridge's secret 3 a.m. night
-life and writes it to /output/entry.png (MAKEFUN_OUTPUT_DIR or /output).
+The program (main.py, pure Python standard library only) draws one PNG
+of a fridge's secret 3 a.m. night life and writes it to
+/output/entry.png (MAKEFUN_OUTPUT_DIR or /output).
 
 The image: a fridge interior at 3 a.m. under the warm glow of the bulb.
 An ice-cube tray on the top shelf has one well empty; the eighth cube is

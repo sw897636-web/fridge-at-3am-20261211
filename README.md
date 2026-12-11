@@ -20,12 +20,14 @@ two seconds, even at thumbnail size.
 
 ## How it works
 
-`main.py` (Pillow + numpy only, no network, no external image generation)
-draws the fridge interior at 3x supersampling on a 3072x3072 canvas —
-vertical wall gradient, radial bulb glow, a soft light cone, dark shelves
-with low-detail food silhouettes for context, and the tray drawn big and
-close so the empty well reads at thumbnail size — then downscales to
-1024x1024 with LANCZOS and writes exactly one file:
+`main.py` (pure Python standard library only — `zlib`, `struct`, `math`,
+`os`, `binascii`; no third-party packages, no network, no external image
+generation) draws the fridge interior directly at 1024x1024 with scanline
+shape math and a coarse-grid bulb glow upsampled smoothly — vertical wall
+gradient, warm radial glow, dark shelves with low-detail food silhouettes
+for context, and the tray drawn big and close so the empty well reads at
+thumbnail size — then encodes the PNG by hand (`zlib.compress` scanlines,
+`struct` IHDR/IDAT/IEND chunks) and writes exactly one file:
 
 ```
 /output/entry.png   (MAKEFUN_OUTPUT_DIR, or /output by default)
@@ -33,9 +35,10 @@ close so the empty well reads at thumbnail size — then downscales to
 
 The program is fully deterministic: no randomness, no clock, no network.
 Running it twice produces a byte-identical PNG (verified, sha256
-`0175923f04f5c2fbe9e52c6aed3ee76cdfdc1c0bd11f0c85abdfbd4a332bc935`).
+`81930caf53cc3300a1897bcc18a353973fe732491cb56cef93959e71150ad529`,
+including under `python3 -P -s` with numpy/Pillow imports blocked).
 
-Output: valid PNG, 1024x1024, 183,245 bytes (cap: 1 MiB / 1024x1024).
+Output: valid PNG, 1024x1024, 239,716 bytes (cap: 1 MiB / 1024x1024).
 
 ## Run it
 
